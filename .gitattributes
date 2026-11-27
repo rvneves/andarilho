@@ -1,0 +1,4 @@
+# Binarios e dados embutidos (go:embed): bytes exatos, sem conversao de fim
+# de linha, senao o SHA-256 conferido em tempo de execucao nao bate.
+internal/tor/bin/** -text
+internal/diag/raizes-publicas.pem -text

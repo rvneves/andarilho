@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Testes
+        run: go test ./...
+      - name: Testes com detector de corrida
+        # -race precisa de cgo; o windows-latest traz o gcc (MinGW) no PATH.
+        # CGO_ENABLED=1 so neste passo: o build do exe continua sem cgo.
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...
+      - name: Build
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSAO="${GITHUB_REF_NAME#v}"
+          else
+            VERSAO="0.0.0"
+          fi
+          go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in cmd/andarilho/winres/winres.json --out cmd/andarilho/rsrc --product-version "${VERSAO%%-*}.0" --file-version "${VERSAO%%-*}.0"
+          mkdir -p dist
+          BASE="-s -w -X github.com/rvneves/andarilho/internal/versao.Versao=${VERSAO}"
+          # Edicao GUI (subsistema Windows, abre a tela por padrao).
+          go build -trimpath -ldflags "-H=windowsgui ${BASE}" -o dist/andarilho-gui.exe ./cmd/andarilho
+          # Edicao texto (subsistema console, abre direto o fluxo de terminal).
+          go build -trimpath -ldflags "${BASE} -X main.modoPadrao=texto" -o dist/andarilho-texto.exe ./cmd/andarilho
+          (cd dist && sha256sum andarilho-gui.exe > andarilho-gui.exe.sha256 && sha256sum andarilho-texto.exe > andarilho-texto.exe.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andarilho
+          path: |
+            dist/andarilho-gui.exe
+            dist/andarilho-gui.exe.sha256
+            dist/andarilho-texto.exe
+            dist/andarilho-texto.exe.sha256
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: andarilho
+          path: dist
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ASSETS="dist/andarilho-gui.exe dist/andarilho-gui.exe.sha256 dist/andarilho-texto.exe dist/andarilho-texto.exe.sha256"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $ASSETS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" $ASSETS \
+              --title "Andarilho $GITHUB_REF_NAME" \
+              --notes "Duas edicoes: andarilho-gui.exe (tela) e andarilho-texto.exe (terminal). Confira o SHA-256 de cada uma com o .sha256 ao lado (veja o README)."
+          fi
